@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex,nofollow">
+<title>Wali Links | لوحة الإدارة</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;font-family:'Cairo',Tahoma,sans-serif;}
+body{background:#07131f;color:#fff;padding:16px;max-width:700px;margin:auto;line-height:1.8;}
+h1,h2{color:#00d5ff;margin:14px 0;}
+.box{background:#0d1d2d;border-radius:18px;padding:18px;margin-bottom:16px;overflow-wrap:break-word;}
+input,select{width:100%;padding:12px;margin-bottom:10px;border:none;border-radius:12px;background:#122233;color:#fff;font-size:15px;}
+button{padding:10px 20px;border:none;border-radius:50px;background:#00d5ff;color:#07131f;font-weight:700;cursor:pointer;margin:4px 0;}
+button.del{background:#ff6b6b;color:#fff;}
+.thumbs{display:flex;gap:8px;overflow-x:auto;padding:8px 0;}
+.thumbs div{flex-shrink:0;text-align:center;}
+.thumbs img{width:80px;height:80px;object-fit:cover;object-position:top;border-radius:10px;display:block;}
+.item{background:#122233;border-radius:12px;padding:10px 14px;margin-top:8px;}
+#app,#logout{display:none;}
+</style>
+<script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.13.0/firebase-auth-compat.js"></script>
+</head>
+<body>
+<h1>لوحة الإدارة</h1>
+<div class="box" id="login-box">
+<button id="login">تسجيل الدخول</button>
+<p id="status"></p>
+</div>
+<button id="logout" class="del">تسجيل الخروج</button>
+
+<div id="app">
+<div class="box">
+<h2>إضافة عمل جديد</h2>
+<input id="w-title" placeholder="عنوان المشروع">
+<input id="w-url" type="url" placeholder="رابط الموقع (اتركه فاضي لو المشروع خاص)">
+<input id="w-desc" placeholder="وصف قصير">
+<select id="w-type">
+<option value="💍">💍 دعوة زفاف / عقد قران</option>
+<option value="🎂">🎂 هدية عيد ميلاد</option>
+<option value="🎁">🎁 هدية شخصية</option>
+<option value="💌">💌 طلب موعد</option>
+<option value="😄">😄 هدية مضحكة</option>
+<option value="📩">📩 دعوة مناسبة</option>
+<option value="👤">👤 موقع شخصي</option>
+<option value="🏢">🏢 موقع شركة</option>
+<option value="🛒">🛒 متجر إلكتروني</option>
+<option value="⚙️">⚙️ نظام خاص</option>
+</select>
+<label>صور العرض</label>
+<input type="file" id="w-images" accept="image/*" multiple>
+<button id="add-work-btn">إضافة للأعمال</button>
+</div>
+<h2>الأعمال</h2>
+<div id="works"></div>
+<h2>آراء العملاء</h2>
+<div class="box" id="reviews"></div>
+</div>
+
+<script>
+const firebaseConfig = {
+  apiKey: "AIzaSyAIu_RIySzjQuIQAGezeD-pHkisVrKTdTU",
+  authDomain: "wali-links.firebaseapp.com",
+  projectId: "wali-links",
+  storageBucket: "wali-links.firebasestorage.app",
+  messagingSenderId: "96093969609",
+  appId: "1:96093969609:web:082cb6d181b973c21e0118",
+  measurementId: "G-PJFX91H312"
+};
+
+firebase.initializeApp(firebaseConfig);
+const db = firebase.firestore();
+const auth = firebase.auth();
+const worksCollection = db.collection('works');
+const $ = id => document.getElementById(id);
+
+function make(tag, text, cls){
+const el = document.createElement(tag);
+if(text) el.textContent = text;
+if(cls) el.className = cls;
+return el;
+}
+
+/* زر ينفذ العملية ويعرض الخطأ لو فشلت */
+function action(label, cls, run){
+const b = make('button', label, cls);
+b.onclick = async () => {
+b.disabled = true;
+try{ await run(); }
+catch(err){ console.error(err); alert('حدث خطأ: ' + (err.code || err.message)); }
+b.disabled = false;
+};
+return b;
+}
+
+$('login').onclick = async () => {
+const email = prompt('البريد الإلكتروني:');
+if(!email) return;
+const password = prompt('كلمة المرور:');
+if(!password) return;
+try{ await auth.signInWithEmailAndPassword(email.trim(), password); $('status').textContent = ''; }
+catch(err){ $('status').textContent = '❌ فشل الدخول: ' + (err.code || err.message); }
+};
+$('logout').onclick = () => auth.signOut();
+
+auth.onAuthStateChanged(user => {
+$('app').style.display = user ? 'block' : 'none';
+$('logout').style.display = user ? 'inline-block' : 'none';
+$('login-box').style.display = user ? 'none' : 'block';
+if(user){ loadWorks(); loadReviews(db.collection('reviews'), $('reviews')); }
+});
+
+/* ---------- الصور ---------- */
+
+/* تصغير وضغط الصورة قبل حفظها (حد المستند في Firestore واحد ميجا) */
+function loadImage(src){
+return new Promise((resolve, reject) => {
+const img = new Image();
+img.onload = () => resolve(img);
+img.onerror = reject;
+img.src = src;
+});
+}
+
+function shrink(img, maxWidth, maxChars){
+let width = Math.min(maxWidth, img.width), quality = .85, out;
+do{
+const canvas = document.createElement('canvas');
+canvas.width = Math.round(width);
+canvas.height = Math.round(img.height * width / img.width);
+const ctx = canvas.getContext('2d');
+ctx.fillStyle = '#fff';
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+out = canvas.toDataURL('image/jpeg', quality);
+width *= .85;
+quality = Math.max(.6, quality - .05);
+} while(out.length > maxChars && width > 50);
+return out;
+}
+
+async function uploadImages(workId, files){
+let order = Date.now();
+for(const file of files){
+const url = URL.createObjectURL(file);
+try{
+const img = await loadImage(url);
+await worksCollection.doc(workId).collection('images').add({ data: shrink(img, 1200, 900000), order: order++ });
+} finally{
+URL.revokeObjectURL(url);
+}
+}
+await refreshCover(workId);
+}
+
+async function getImages(workId){
+const snap = await worksCollection.doc(workId).collection('images').orderBy('order').get();
+return snap.docs.map(d => ({ id: d.id, data: d.data().data }));
+}
+
+async function refreshCover(workId){
+const images = await getImages(workId);
+const cover = images.length ? shrink(await loadImage(images[0].data), 500, 90000) : '';
+await worksCollection.doc(workId).set({ cover }, { merge: true });
+}
+
+/* ---------- الأعمال ---------- */
+
+async function loadWorks(){
+const list = $('works');
+const snap = await worksCollection.orderBy('timestamp', 'asc').get();
+list.innerHTML = '';
+list.appendChild(workBox('static-ashraf', 'دعوة عقد قران — خديجة وأشرف', true));
+snap.docs.forEach(d => list.appendChild(workBox(d.id, d.data().title, false)));
+}
+
+function workBox(id, title, fixed){
+const box = make('div', '', 'box');
+const body = make('div');
+const ref = worksCollection.doc(id);
+box.append(make('h3', title), action('الصور والتعليقات', '', () => openWork(id, body)));
+if(!fixed) box.append(' ', action('حذف العمل', 'del', async () => {
+if(!confirm('حذف هذا العمل؟')) return;
+for(const sub of ['images','comments']){
+const snap = await ref.collection(sub).get();
+for(const d of snap.docs) await d.ref.delete();
+}
+await ref.delete();
+box.remove();
+}));
+box.append(body);
+return box;
+}
+
+async function openWork(id, body){
+const ref = worksCollection.doc(id);
+const images = await getImages(id);
+body.innerHTML = '';
+
+const input = make('input');
+input.type = 'file';
+input.accept = 'image/*';
+input.multiple = true;
+input.onchange = async () => {
+input.disabled = true;
+try{ await uploadImages(id, input.files); }
+catch(err){ console.error(err); alert('تعذر رفع بعض الصور.'); }
+await openWork(id, body);
+};
+
+const thumbs = make('div', '', 'thumbs');
+images.forEach(image => {
+const item = make('div');
+const img = make('img');
+img.src = image.data;
+item.append(img, action('حذف', 'del', async () => {
+if(!confirm('حذف هذه الصورة؟')) return;
+await ref.collection('images').doc(image.id).delete();
+await refreshCover(id);
+await openWork(id, body);
+}));
+thumbs.appendChild(item);
+});
+
+const comments = make('div');
+body.append(make('p', 'إضافة صور:'), input, thumbs, make('h4', 'التعليقات'), comments);
+await loadReviews(ref.collection('comments'), comments);
+}
+
+/* تستخدم للآراء العامة ولتعليقات المشاريع */
+async function loadReviews(collection, box){
+const snap = await collection.orderBy('timestamp', 'desc').get();
+box.innerHTML = snap.docs.length ? '' : 'لا يوجد شيء بعد.';
+snap.docs.forEach(d => {
+const c = d.data();
+const item = make('div', '', 'item');
+item.append(make('strong', (c.name || 'عميل') + ' — ' + (c.rating || 5) + ' ★'), make('p', c.text || ''),
+action('حذف', 'del', async () => {
+if(!confirm('حذف؟')) return;
+await collection.doc(d.id).delete();
+item.remove();
+}));
+box.appendChild(item);
+});
+}
+
+$('add-work-btn').onclick = async () => {
+const title = $('w-title').value.trim();
+const url = $('w-url').value.trim();
+const type = $('w-type');
+if(!title) return alert('اكتبي العنوان أولاً.');
+if(url && !/^https?:\/\//i.test(url)) return alert('الرابط لازم يبدأ بـ https://');
+const btn = $('add-work-btn');
+btn.disabled = true;
+try{
+const doc = await worksCollection.add({ title, url, desc: $('w-desc').value.trim(),
+emoji: type.value, typeLabel: type.options[type.selectedIndex].text.replace(type.value,'').trim(),
+timestamp: firebase.firestore.FieldValue.serverTimestamp() });
+try{ await uploadImages(doc.id, $('w-images').files); }
+catch(err){ alert('انضاف العمل، لكن بعض الصور ما ارتفعت.'); }
+['w-title','w-url','w-desc','w-images'].forEach(x => $(x).value = '');
+await loadWorks();
+} catch(err){ alert('حدث خطأ: ' + (err.code || err.message)); }
+btn.disabled = false;
+};
+</script>
+</body>
+</html>
